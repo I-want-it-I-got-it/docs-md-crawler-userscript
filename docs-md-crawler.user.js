@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Docs Markdown Crawler (Manual Scan)
 // @namespace    https://github.com/yourname/docs-md-crawler
-// @version      0.2.20
+// @version      0.2.21
 // @description  Manually scan docs pages on the current site and export Markdown ZIP
 // @match        *://*/*
 // @run-at       document-idle
@@ -67,6 +67,24 @@
     'manual',
     'kb',
     'help'
+  ]);
+  const ARTICLE_CATEGORY_SKIP_SEGMENTS = new Set([
+    'article',
+    'articles',
+    'blog',
+    'blogs',
+    'doc',
+    'docs',
+    'documentation',
+    'guide',
+    'guides',
+    'manual',
+    'news',
+    'page',
+    'pages',
+    'post',
+    'posts',
+    'reference'
   ]);
   const BARE_DOMAIN_LINK_PATTERN = /^(?:www\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+(?::\d+)?(?:[/?#].*)?$/i;
 
@@ -195,6 +213,27 @@
     return cleaned.slice(0, 80);
   }
 
+  function slugifySegment(value, fallback) {
+    const base = String(value || '')
+      .normalize('NFKD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/['’]/g, '')
+      .replace(/&/g, ' and ')
+      .replace(/[^0-9A-Za-z\u3400-\u4DBF\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .replace(/-+/g, '-')
+      .toLowerCase();
+    if (base) {
+      return base.slice(0, 80);
+    }
+    const safeFallback = sanitizeSegment(value, fallback || 'untitled')
+      .replace(/\s+/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .toLowerCase();
+    return safeFallback || fallback || 'untitled';
+  }
+
   function splitRootSegments(rootPath) {
     if (rootPath === '/') {
       return [];
@@ -233,7 +272,159 @@
     return pathSegments.slice(rootSegments.length);
   }
 
-  function buildMarkdownPath(url, title, rootPath, usedPaths) {
+  function normalizeYearHint(rawValue) {
+    const value = String(rawValue || '').trim();
+    const match = value.match(/\b(19|20)\d{2}\b/);
+    return match ? match[0] : '';
+  }
+
+  function extractYearFromUrl(url) {
+    try {
+      const u = new URL(url);
+      const segments = splitPathSegments(u.pathname);
+      for (const segment of segments) {
+        const decoded = decodeURIComponent(segment);
+        const year = normalizeYearHint(decoded);
+        if (year) {
+          return year;
+        }
+      }
+    } catch (_) {
+      // ignore invalid url
+    }
+    return '';
+  }
+
+  function isNumericDateSegment(rawSegment) {
+    const value = String(rawSegment || '').trim();
+    if (!value) {
+      return false;
+    }
+    if (/^(19|20)\d{2}$/.test(value)) {
+      return true;
+    }
+    return /^\d{1,2}$/.test(value);
+  }
+
+  function normalizeArticleCategorySegments(rawValue) {
+    const input = Array.isArray(rawValue) ? rawValue : [rawValue];
+    const segments = [];
+    input.forEach((value) => {
+      String(value || '')
+        .split(/[/>|]+/)
+        .map((item) => String(item || '').trim())
+        .filter(Boolean)
+        .forEach((item) => {
+          const slug = slugifySegment(item, '');
+          if (slug) {
+            segments.push(slug);
+          }
+        });
+    });
+    return segments;
+  }
+
+  function inferArticleCategorySegmentsFromUrl(url) {
+    try {
+      const u = new URL(url);
+      const pathSegments = splitPathSegments(u.pathname);
+      if (pathSegments.length <= 1) {
+        return [];
+      }
+      return pathSegments.slice(0, -1)
+        .map((segment) => {
+          try {
+            return decodeURIComponent(segment);
+          } catch (_) {
+            return segment;
+          }
+        })
+        .filter((segment) => {
+          const lowered = String(segment || '').trim().toLowerCase();
+          if (!lowered) {
+            return false;
+          }
+          if (ARTICLE_CATEGORY_SKIP_SEGMENTS.has(lowered)) {
+            return false;
+          }
+          if (normalizeYearHint(lowered)) {
+            return false;
+          }
+          if (isNumericDateSegment(lowered)) {
+            return false;
+          }
+          return true;
+        })
+        .map((segment) => slugifySegment(segment, ''))
+        .filter(Boolean);
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function inferArticleCategoryFromUrl(url) {
+    const segments = inferArticleCategorySegmentsFromUrl(url);
+    if (!segments.length) {
+      return '';
+    }
+    return segments[segments.length - 1];
+  }
+
+  function buildArticleBaseDir(url, pathHints) {
+    const hints = pathHints && typeof pathHints === 'object' ? pathHints : {};
+    const categorySegments = normalizeArticleCategorySegments(hints.category);
+    const hybridSegments = categorySegments.length
+      ? categorySegments
+      : inferArticleCategorySegmentsFromUrl(url);
+    const year = normalizeYearHint(hints.year || hints.publishedAt || hints.lastmod || extractYearFromUrl(url));
+    if (!hybridSegments.length && !year) {
+      return '';
+    }
+    const dirs = ['articles'].concat(hybridSegments);
+    if (year) {
+      dirs.push(year);
+    }
+    return dirs.join('/');
+  }
+
+  function buildArticleMarkdownPath(url, title, pathHints, usedPaths) {
+    const hints = pathHints && typeof pathHints === 'object' ? pathHints : {};
+    const baseDir = buildArticleBaseDir(url, hints);
+    if (!baseDir) {
+      return '';
+    }
+    const fileStem = slugifySegment(
+      title || hints.title || getDisplayTitle(url, ''),
+      'index'
+    );
+    return buildUniqueMarkdownPath(baseDir, fileStem, usedPaths);
+  }
+
+  function buildUniqueMarkdownPath(baseDir, fileStem, usedPaths) {
+    const normalizedBaseDir = String(baseDir || '').replace(/^\/+|\/+$/g, '');
+    const safeStem = String(fileStem || '').trim() || 'index';
+    let fileName = safeStem + '.md';
+    let candidate = (normalizedBaseDir ? normalizedBaseDir + '/' : '') + fileName;
+
+    if (usedPaths) {
+      let counter = 2;
+      while (usedPaths.has(candidate)) {
+        fileName = safeStem + '-' + counter + '.md';
+        candidate = (normalizedBaseDir ? normalizedBaseDir + '/' : '') + fileName;
+        counter += 1;
+      }
+      usedPaths.add(candidate);
+    }
+
+    return candidate;
+  }
+
+  function buildMarkdownPath(url, title, rootPath, usedPaths, pathHints) {
+    const articlePath = buildArticleMarkdownPath(url, title, pathHints, usedPaths);
+    if (articlePath) {
+      return articlePath;
+    }
+
     const original = new URL(url);
     const u = new URL(normalizeUrl(url) || url);
     const root = normalizeRootPath(rootPath || '/');
@@ -251,20 +442,105 @@
 
     const prefixDirs = rootSegments.concat(relativeDirs);
     const baseDir = prefixDirs.length ? prefixDirs.join('/') + '/' : '';
-    let fileName = safeTitle + '.md';
-    let candidate = baseDir + fileName;
+    return buildUniqueMarkdownPath(baseDir, safeTitle, usedPaths);
+  }
 
-    if (usedPaths) {
-      let counter = 2;
-      while (usedPaths.has(candidate)) {
-        fileName = safeTitle + '-' + counter + '.md';
-        candidate = baseDir + fileName;
-        counter += 1;
+  function decodeXmlEntities(value) {
+    return String(value || '')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, '\'')
+      .replace(/&apos;/g, '\'')
+      .replace(/&amp;/g, '&');
+  }
+
+  function extractXmlTagTexts(xmlText, localName) {
+    const results = [];
+    if (!xmlText || !localName) {
+      return results;
+    }
+    const tagPattern = new RegExp(
+      '<(?:[\\w.-]+:)?' + localName + '\\b[^>]*>([\\s\\S]*?)<\\/(?:[\\w.-]+:)?' + localName + '>',
+      'gi'
+    );
+    let match;
+    while ((match = tagPattern.exec(String(xmlText)))) {
+      const plainText = decodeXmlEntities(String(match[1] || '').replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
+      if (plainText) {
+        results.push(plainText);
       }
-      usedPaths.add(candidate);
+    }
+    return results;
+  }
+
+  function firstXmlTagText(xmlText, localName) {
+    const values = extractXmlTagTexts(xmlText, localName);
+    return values.length ? values[0] : '';
+  }
+
+  function firstXmlKeywordCategory(xmlText) {
+    const keywordText = firstXmlTagText(xmlText, 'keywords');
+    if (!keywordText) {
+      return '';
+    }
+    const firstKeyword = keywordText.split(/[,|;]/).map((item) => item.trim()).find(Boolean);
+    return firstKeyword || '';
+  }
+
+  function parseSitemapEntriesFromXml(xmlText) {
+    const entries = [];
+    const urlPattern = /<(?:[\w.-]+:)?url\b[^>]*>([\s\S]*?)<\/(?:[\w.-]+:)?url>/gi;
+    let match;
+
+    while ((match = urlPattern.exec(String(xmlText || '')))) {
+      const block = String(match[1] || '');
+      const url = normalizeUrl(firstXmlTagText(block, 'loc'));
+      if (!url) {
+        continue;
+      }
+      const publishedAt = firstXmlTagText(block, 'publication_date');
+      const lastmod = firstXmlTagText(block, 'lastmod');
+      entries.push({
+        url,
+        category: firstXmlTagText(block, 'category') || firstXmlKeywordCategory(block),
+        year: normalizeYearHint(publishedAt) || normalizeYearHint(lastmod) || extractYearFromUrl(url),
+        title: firstXmlTagText(block, 'title'),
+        publishedAt,
+        lastmod
+      });
     }
 
-    return candidate;
+    return entries;
+  }
+
+  function parseSitemapIndexUrlsFromXml(xmlText) {
+    const urls = [];
+    const sitemapPattern = /<(?:[\w.-]+:)?sitemap\b[^>]*>([\s\S]*?)<\/(?:[\w.-]+:)?sitemap>/gi;
+    let match;
+
+    while ((match = sitemapPattern.exec(String(xmlText || '')))) {
+      const url = normalizeUrl(firstXmlTagText(String(match[1] || ''), 'loc'));
+      if (url) {
+        urls.push(url);
+      }
+    }
+
+    return urls;
+  }
+
+  function mergeSitemapMetadata(existing, incoming) {
+    if (!existing) {
+      return Object.assign({}, incoming);
+    }
+    return {
+      url: existing.url || incoming.url,
+      category: existing.category || incoming.category || '',
+      year: existing.year || incoming.year || '',
+      title: existing.title || incoming.title || '',
+      publishedAt: existing.publishedAt || incoming.publishedAt || '',
+      lastmod: existing.lastmod || incoming.lastmod || ''
+    };
   }
 
   function normalizeSiteNameHint(rawHint) {
@@ -2543,6 +2819,9 @@
       createTrustedHtmlPolicy,
       toTrustedHtml,
       parseHtmlDocument,
+      parseSitemapEntriesFromXml,
+      parseSitemapIndexUrlsFromXml,
+      slugifySegment,
       shouldRecordScanFailure,
       normalizeRootPath,
       sanitizeSegment,
@@ -3408,7 +3687,7 @@
     return !/^http-(404|410)\b/.test(message);
   }
 
-  async function discoverSitemapUrls(origin, options) {
+  async function discoverSitemapEntries(origin, options) {
     const opts = options || {};
     const candidates = [new URL('/sitemap.xml', origin).href];
     try {
@@ -3423,7 +3702,7 @@
 
     const queue = Array.from(new Set(candidates));
     const visited = new Set();
-    const found = new Set();
+    const found = new Map();
 
     while (queue.length) {
       await waitIfPaused();
@@ -3443,30 +3722,26 @@
         continue;
       }
 
-      const xml = new DOMParser().parseFromString(xmlText, 'application/xml');
-      const parseError = xml.querySelector('parsererror');
-      if (parseError) {
-        continue;
-      }
-
-      const urlNodes = xml.querySelectorAll('url > loc');
-      urlNodes.forEach((node) => {
-        const value = (node.textContent || '').trim();
-        if (value) {
-          found.add(value);
+      parseSitemapEntriesFromXml(xmlText).forEach((entry) => {
+        if (!entry || !entry.url) {
+          return;
         }
+        found.set(entry.url, mergeSitemapMetadata(found.get(entry.url), entry));
       });
 
-      const sitemapNodes = xml.querySelectorAll('sitemap > loc');
-      sitemapNodes.forEach((node) => {
-        const value = (node.textContent || '').trim();
+      parseSitemapIndexUrlsFromXml(xmlText).forEach((value) => {
         if (value && !visited.has(value)) {
           queue.push(value);
         }
       });
     }
 
-    return Array.from(found);
+    return Array.from(found.values());
+  }
+
+  async function discoverSitemapUrls(origin, options) {
+    const entries = await discoverSitemapEntries(origin, options);
+    return entries.map((entry) => entry.url).filter(Boolean);
   }
 
   async function discoverUrls(options) {
@@ -3500,34 +3775,9 @@
     const followLinksInsideArticle = options.followLinksInsideArticle === true;
     const useContentLinks = options.useContentLinks === true;
     const crawlByStructure = options.crawlByStructure === true;
-
-    let sitemapUrls = [];
-    if (useSitemap) {
-      try {
-        sitemapUrls = await discoverSitemapUrls(origin, {
-          requestLimiter,
-          timeoutMs
-        });
-      } catch (_) {
-        sitemapUrls = [];
-      }
-    }
-
-    if (sitemapUrls.length) {
-      addDiagnosticLog('SCAN', 'Sitemap 候选: ' + sitemapUrls.length);
-    }
-
-    let docRootPrefixes = new Set();
-    if (!crawlDescendantsOnly) {
-      const inferredRoots = inferDocRootPrefixes(startUrl, seedLinks, sitemapUrls, origin);
-      docRootPrefixes = new Set(inferredRoots);
-      if (inferredRoots.length) {
-        addDiagnosticLog('SCAN', 'URL 结构前缀: ' + inferredRoots.map((item) => '/' + item + '/').join(', '));
-      }
-    }
-
     const discovered = new Set();
     const titles = new Map();
+
     seedTitleEntries.forEach((item) => {
       if (!item || typeof item !== 'object') {
         return;
@@ -3539,6 +3789,48 @@
       }
       titles.set(normalized, rawTitle);
     });
+
+    let sitemapEntries = [];
+    let sitemapUrls = [];
+    const sitemapMetadataByUrl = new Map();
+    if (useSitemap) {
+      try {
+        sitemapEntries = await discoverSitemapEntries(origin, {
+          requestLimiter,
+          timeoutMs
+        });
+        sitemapEntries.forEach((entry) => {
+          if (!entry || !entry.url) {
+            return;
+          }
+          sitemapMetadataByUrl.set(
+            entry.url,
+            mergeSitemapMetadata(sitemapMetadataByUrl.get(entry.url), entry)
+          );
+          if (entry.title && !titles.has(entry.url)) {
+            titles.set(entry.url, entry.title);
+          }
+        });
+        sitemapUrls = sitemapEntries.map((entry) => entry.url).filter(Boolean);
+      } catch (_) {
+        sitemapEntries = [];
+        sitemapUrls = [];
+      }
+    }
+
+    if (sitemapEntries.length) {
+      addDiagnosticLog('SCAN', 'Sitemap 候选: ' + sitemapEntries.length);
+    }
+
+    let docRootPrefixes = new Set();
+    if (!crawlDescendantsOnly) {
+      const inferredRoots = inferDocRootPrefixes(startUrl, seedLinks, sitemapUrls, origin);
+      docRootPrefixes = new Set(inferredRoots);
+      if (inferredRoots.length) {
+        addDiagnosticLog('SCAN', 'URL 结构前缀: ' + inferredRoots.map((item) => '/' + item + '/').join(', '));
+      }
+    }
+
     const visited = new Set();
     const queued = new Set();
     const queue = [];
@@ -3600,7 +3892,11 @@
       updateProgress();
       return Array.from(discovered).sort().map((url) => ({
         url,
-        title: getDisplayTitle(url, titles.get(url) || '')
+        title: getDisplayTitle(url, titles.get(url) || ''),
+        category: (sitemapMetadataByUrl.get(url) || {}).category || '',
+        year: (sitemapMetadataByUrl.get(url) || {}).year || '',
+        publishedAt: (sitemapMetadataByUrl.get(url) || {}).publishedAt || '',
+        lastmod: (sitemapMetadataByUrl.get(url) || {}).lastmod || ''
       }));
     }
 
@@ -3686,7 +3982,11 @@
 
     return Array.from(discovered).sort().map((url) => ({
       url,
-      title: getDisplayTitle(url, titles.get(url) || '')
+      title: getDisplayTitle(url, titles.get(url) || ''),
+      category: (sitemapMetadataByUrl.get(url) || {}).category || '',
+      year: (sitemapMetadataByUrl.get(url) || {}).year || '',
+      publishedAt: (sitemapMetadataByUrl.get(url) || {}).publishedAt || '',
+      lastmod: (sitemapMetadataByUrl.get(url) || {}).lastmod || ''
     }));
   }
 
@@ -3776,7 +4076,7 @@
     const scanSeedLinks = scanSeedEntries.map((item) => item.url);
     const docsRootPath = hasNavigationEntries
       ? inferScanDocsRootPath(startUrl, scanSeedLinks, baseDocRootPath)
-      : '/';
+      : normalizeRootPath(baseDocRootPath);
     const categoryPathPrefixes = hasNavigationEntries
       ? deriveCategoryPathPrefixes(startUrl, scanSeedLinks, docsRootPath)
       : [];
@@ -3791,7 +4091,7 @@
       addDiagnosticLog('WARN', '未检测到左侧目录，已回退正文链接采集');
     }
     addDiagnosticLog('SCAN', '分类路径前缀: ' + (categoryPathPrefixes.length ? categoryPathPrefixes.join(', ') : '(none)'));
-    addDiagnosticLog('SCAN', '扫描策略: 快速目录扫描（仅发现 URL，不抓取页面内容）');
+    addDiagnosticLog('SCAN', '扫描策略: sitemap + 快速目录扫描（仅发现 URL，不抓取页面内容）');
 
     state.scanning = true;
     resetPauseState();
@@ -3841,7 +4141,7 @@
         categoryPathPrefixes,
         docsRootPath,
         crawlDescendantsOnly: true,
-        useSitemap: false,
+        useSitemap: true,
         directoryOnly: true,
         followLinksInsideArticle: false,
         useContentLinks: false,
@@ -4017,6 +4317,11 @@
       minIntervalMs: DEFAULTS.minRequestIntervalMs
     });
     const scanHtmlCache = state.scanHtmlCache instanceof Map ? state.scanHtmlCache : new Map();
+    const discoveredByUrl = new Map(
+      (Array.isArray(state.discoveredUrls) ? state.discoveredUrls : [])
+        .map((item) => [normalizeUrl(item && item.url), item])
+        .filter((entry) => entry[0])
+    );
 
     try {
       addDiagnosticLog(
@@ -4043,6 +4348,7 @@
         const normalizedUrl = normalizeUrl(url) || url;
         state.currentUrl = normalizedUrl;
         try {
+          const matched = discoveredByUrl.get(normalizedUrl) || null;
           let html;
           if (scanHtmlCache.has(normalizedUrl)) {
             html = String(scanHtmlCache.get(normalizedUrl) || '');
@@ -4061,10 +4367,19 @@
           fetchedPages[index] = {
             url: normalizedUrl,
             doc,
-            title
+            title,
+            pathHints: matched
+              ? {
+                category: matched.category || '',
+                year: matched.year || '',
+                publishedAt: matched.publishedAt || '',
+                lastmod: matched.lastmod || '',
+                title: matched.title || ''
+              }
+              : null
           };
         } catch (err) {
-          const matched = state.discoveredUrls.find((item) => item.url === normalizedUrl);
+          const matched = discoveredByUrl.get(normalizedUrl) || null;
           addFailed(normalizedUrl, 'page-fetch-fail:' + (err && err.message ? err.message : 'failed'), matched ? matched.title : '');
         } finally {
           fetchProcessed += 1;
@@ -4077,7 +4392,7 @@
         if (!page) {
           continue;
         }
-        const path = buildMarkdownPath(page.url, page.title, exportRootPath, usedPaths);
+        const path = buildMarkdownPath(page.url, page.title, exportRootPath, usedPaths, page.pathHints);
         pageDrafts.push({
           url: page.url,
           doc: page.doc,

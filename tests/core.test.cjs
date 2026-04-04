@@ -793,6 +793,98 @@ test('buildMarkdownPath uses article title as filename and resolves collisions',
   assert.equal(c, 'docs/guide/快速开始.md');
 });
 
+test('parseSitemapEntriesFromXml extracts category, year and title hints from sitemap fields', () => {
+  const xml = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<urlset xmlns:news="http://www.google.com/schemas/sitemap-news/0.9">',
+    '  <url>',
+    '    <loc>https://example.com/posts/agents/build-pipelines</loc>',
+    '    <category>AI Agents</category>',
+    '    <news:publication_date>2025-02-18</news:publication_date>',
+    '    <news:title>Build Agent Pipelines</news:title>',
+    '  </url>',
+    '</urlset>'
+  ].join('');
+
+  assert.deepEqual(crawler.parseSitemapEntriesFromXml(xml), [
+    {
+      url: 'https://example.com/posts/agents/build-pipelines',
+      category: 'AI Agents',
+      year: '2025',
+      title: 'Build Agent Pipelines',
+      publishedAt: '2025-02-18',
+      lastmod: ''
+    }
+  ]);
+});
+
+test('parseSitemapIndexUrlsFromXml extracts nested sitemap urls for recursive discovery', () => {
+  const xml = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<sitemapindex>',
+    '  <sitemap><loc>https://example.com/sitemap-posts.xml</loc></sitemap>',
+    '  <sitemap><loc>https://example.com/sitemap-guides.xml</loc></sitemap>',
+    '</sitemapindex>'
+  ].join('');
+
+  assert.deepEqual(crawler.parseSitemapIndexUrlsFromXml(xml), [
+    'https://example.com/sitemap-posts.xml',
+    'https://example.com/sitemap-guides.xml'
+  ]);
+});
+
+test('buildMarkdownPath prefers sitemap category and year for article layout', () => {
+  const used = new Set();
+  const path = crawler.buildMarkdownPath(
+    'https://example.com/posts/build-pipelines',
+    'Build: Agent / Pipelines?',
+    '/',
+    used,
+    {
+      category: 'AI Agents',
+      year: '2025'
+    }
+  );
+
+  assert.equal(path, 'articles/ai-agents/2025/build-agent-pipelines.md');
+});
+
+test('buildMarkdownPath infers category and year from url subpath when sitemap metadata is absent', () => {
+  const used = new Set();
+  const path = crawler.buildMarkdownPath(
+    'https://example.com/blog/agent-guides/2024/how-to-build-agents',
+    'How to Build Agents',
+    '/',
+    used
+  );
+
+  assert.equal(path, 'articles/agent-guides/2024/how-to-build-agents.md');
+});
+
+test('buildMarkdownPath keeps deep url subpaths under articles root when sitemap metadata is absent', () => {
+  const used = new Set();
+  const path = crawler.buildMarkdownPath(
+    'https://example.com/blog/agent-guides/langchain/how-to-build-agents',
+    'How to Build Agents',
+    '/',
+    used
+  );
+
+  assert.equal(path, 'articles/agent-guides/langchain/how-to-build-agents.md');
+});
+
+test('buildMarkdownPath falls back to original path strategy when article metadata is incomplete', () => {
+  const used = new Set();
+  const path = crawler.buildMarkdownPath(
+    'https://example.com/blog/how-to-build-agents',
+    'How to Build Agents',
+    '/',
+    used
+  );
+
+  assert.equal(path, 'blog/How to Build Agents.md');
+});
+
 test('buildZipFilename uses cleaned site name and falls back safely', () => {
   assert.equal(
     crawler.buildZipFilename(['OpenAI Developer Docs | OpenAI'], 'platform.openai.com'),
