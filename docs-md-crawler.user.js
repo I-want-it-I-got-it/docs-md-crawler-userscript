@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Docs Markdown Crawler
 // @namespace    https://github.com/yourname/docs-md-crawler
-// @version      0.3.7
+// @version      0.3.8
 // @description  Manually scan docs pages with enhanced Markdown conversion (Readability + custom rules)
 // @match        *://*/*
 // @run-at       document-idle
@@ -2908,7 +2908,7 @@
       '@keyframes docs-md-btn-spin{to{transform:translateY(-50%) scale(1) rotate(360deg)}}',
       '@keyframes docs-md-btn-check-pop{0%{opacity:0;transform:translateY(-50%) scale(.35)}65%{opacity:1;transform:translateY(-50%) scale(1.12)}100%{opacity:1;transform:translateY(-50%) scale(1)}}',
       '.docs-md-surface{border:1px solid hsl(var(--border));border-radius:var(--radius);background:hsl(var(--background));padding:10px}',
-      '#docs-md-status{display:flex;gap:8px;align-items:flex-start;justify-content:space-between}',
+      '#docs-md-status{display:none}',
       '#docs-md-status-text{white-space:pre-wrap;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:11px;line-height:1.45;flex:1;min-width:0;color:hsl(var(--foreground))}',
       '#docs-md-fail-toggle{padding:0 10px;border-radius:999px;min-height:26px;white-space:nowrap}',
       '#docs-md-fail-toggle.has-fail{border-color:hsl(var(--destructive));color:hsl(var(--destructive));background:hsl(var(--destructive) / .08)}',
@@ -3437,9 +3437,9 @@
     const progressText = bounded + '%';
     state.elements.exportBtn.dataset.progress = progressText;
     if (state.elements.exportBtnLabel) {
-      state.elements.exportBtnLabel.textContent = '已导出' + progressText;
+      state.elements.exportBtnLabel.textContent = '导出中';
     } else {
-      state.elements.exportBtn.textContent = '已导出' + progressText;
+      state.elements.exportBtn.textContent = '导出中';
     }
   }
 
