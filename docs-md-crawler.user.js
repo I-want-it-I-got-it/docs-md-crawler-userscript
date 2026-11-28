@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Docs Markdown Crawler (Manual Scan)
 // @namespace    https://github.com/yourname/docs-md-crawler
-// @version      0.2.20
-// @description  Manually scan docs pages on the current site and export Markdown ZIP
+// @version      0.3.0
+// @description  Manually scan docs pages with enhanced Markdown conversion (Readability + custom rules)
 // @match        *://*/*
 // @run-at       document-idle
 // @grant        GM_addStyle
@@ -2316,15 +2316,69 @@
   }
 
   function extractMainNode(doc) {
-    const selectors = ['article', 'main', '[role="main"]', '.content', '.docs-content', '.markdown-body'];
-    for (const selector of selectors) {
-      const node = doc.querySelector(selector);
-      if (node && node.textContent && node.textContent.trim().length > 100) {
-        return node.cloneNode(true);
-      }
+    // 优化2: Readability 主内容识别算法
+    return extractMainContentWithReadability(doc);
+  }
+
+  function extractMainContentWithReadability(doc) {
+    const candidates = [];
+    const selectors = [
+      'article', 'main', '[role="main"]', 
+      '.content', '.docs-content', '.markdown-body',
+      '.post-content', '.entry-content'
+    ];
+
+    selectors.forEach(function(selector) {
+      const nodes = doc.querySelectorAll(selector);
+      nodes.forEach(function(node) {
+        const score = calculateContentScore(node);
+        if (score > 0) {
+          candidates.push({ node: node, score: score, selector: selector });
+        }
+      });
+    });
+
+    if (candidates.length === 0) {
+      const body = doc.body || doc.documentElement;
+      const bodyScore = calculateContentScore(body);
+      candidates.push({ node: body, score: bodyScore, selector: 'body' });
     }
-    const body = doc.body ? doc.body.cloneNode(true) : doc.documentElement.cloneNode(true);
-    return body;
+
+    candidates.sort(function(a, b) { return b.score - a.score; });
+    return candidates[0].node.cloneNode(true);
+  }
+
+  function calculateContentScore(node) {
+    if (!node) return 0;
+
+    const text = node.textContent || '';
+    const textLength = text.trim().length;
+    let score = Math.min(textLength / 100, 100);
+
+    const tags = node.querySelectorAll('*').length;
+    const density = tags > 0 ? textLength / tags : textLength;
+    score += Math.min(density / 10, 50);
+
+    const paragraphs = node.querySelectorAll('p').length;
+    const headings = node.querySelectorAll('h1, h2, h3, h4, h5, h6').length;
+    score += paragraphs * 2;
+    score += headings * 5;
+
+    const negativeSelectors = [
+      'nav', 'aside', 'footer', 'header',
+      '.ad', '.advertisement', '[class*="sidebar"]',
+      '.comments', '.social-share'
+    ];
+    
+    negativeSelectors.forEach(function(selector) {
+      const negativeNodes = node.querySelectorAll(selector);
+      score -= negativeNodes.length * 10;
+    });
+
+    const codeBlocks = node.querySelectorAll('pre code, .highlight').length;
+    score += codeBlocks * 15;
+
+    return Math.max(score, 0);
   }
 
   function cleanNodeForMarkdown(root) {
@@ -2363,6 +2417,88 @@
     if (typeof turndownPluginGfm !== 'undefined' && turndownPluginGfm.gfm) {
       service.use(turndownPluginGfm.gfm);
     }
+
+    // 优化1: 增强 Turndown 规则
+    enhanceTurndownService(service);
+    
+    return service;
+  }
+
+  function enhanceTurndownService(service) {
+    // 规则1: 保留代码块语言标记
+    service.addRule('fencedCodeBlockWithLanguage', {
+      filter: function(node, options) {
+        return (
+          options.codeBlockStyle === 'fenced' &&
+          node.nodeName === 'PRE' &&
+          node.firstChild &&
+          node.firstChild.nodeName === 'CODE'
+        );
+      },
+      replacement: function(content, node, options) {
+        const code = node.firstChild;
+        const className = code.className || '';
+        let language = '';
+        
+        const patterns = [
+          /language-(\w+)/i,
+          /lang-(\w+)/i,
+          /highlight-(\w+)/i,
+          /prism-(\w+)/i
+        ];
+        
+        for (let i = 0; i < patterns.length; i++) {
+          const match = className.match(patterns[i]);
+          if (match) {
+            language = match[1].toLowerCase();
+            break;
+          }
+        }
+        
+        const fence = options.fence || '```';
+        const codeText = code.textContent.replace(/\n$/, '');
+        return '\n\n' + fence + language + '\n' + codeText + '\n' + fence + '\n\n';
+      }
+    });
+
+    // 规则2: details/summary 折叠面板
+    service.addRule('detailsSummary', {
+      filter: ['details'],
+      replacement: function(content, node) {
+        const summary = node.querySelector('summary');
+        const summaryText = summary ? summary.textContent.trim() : 'Details';
+        const detailContent = content.replace(summaryText, '').trim();
+        
+        return '\n\n<details>\n<summary>' + summaryText + '</summary>\n\n' + 
+               detailContent + '\n\n</details>\n\n';
+      }
+    });
+
+    // 规则3: tabs 组件
+    service.addRule('tabsComponent', {
+      filter: function(node) {
+        if (!node.classList) return false;
+        return (
+          node.classList.contains('tabs') || 
+          node.classList.contains('tabs-container') ||
+          (node.getAttribute && node.getAttribute('role') === 'tablist')
+        );
+      },
+      replacement: function(content, node) {
+        const tabs = Array.from(node.querySelectorAll('[role="tab"], [data-tab], .tab-content'));
+        if (!tabs.length) return content;
+
+        let md = '\n\n';
+        tabs.forEach(function(tab, idx) {
+          const label = tab.getAttribute('data-tab') || 
+                       tab.getAttribute('aria-label') || 
+                       'Tab ' + (idx + 1);
+          const tabContent = tab.textContent.trim();
+          md += '**' + label + '**\n\n' + tabContent + '\n\n---\n\n';
+        });
+        return md;
+      }
+    });
 
     return service;
   }
