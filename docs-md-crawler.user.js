@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         Docs Markdown Crawler (Manual Scan)
+// @name         Docs Markdown Crawler
 // @namespace    https://github.com/yourname/docs-md-crawler
-// @version      0.3.0
+// @version      0.3.1
 // @description  Manually scan docs pages with enhanced Markdown conversion (Readability + custom rules)
 // @match        *://*/*
 // @run-at       document-idle
@@ -425,6 +425,9 @@
       return articlePath;
     }
 
+    const hints = pathHints && typeof pathHints === 'object' ? pathHints : {};
+    const categoryFolder = hints.category && typeof hints.category === 'string' ? slugifySegment(hints.category, '') : '';
+
     const original = new URL(url);
     const u = new URL(normalizeUrl(url) || url);
     const root = normalizeRootPath(rootPath || '/');
@@ -440,7 +443,11 @@
     const safeLeaf = sanitizeSegment(leaf || 'index', 'index');
     const safeTitle = sanitizeSegment(title || safeLeaf, safeLeaf);
 
-    const prefixDirs = rootSegments.concat(relativeDirs);
+    const prefixDirs = rootSegments.slice();
+    if (categoryFolder) {
+      prefixDirs.push(categoryFolder);
+    }
+    prefixDirs.push(...relativeDirs);
     const baseDir = prefixDirs.length ? prefixDirs.join('/') + '/' : '';
     return buildUniqueMarkdownPath(baseDir, safeTitle, usedPaths);
   }
@@ -2486,6 +2493,101 @@
     return parseNavigationEntriesFromDocument(doc, baseUrl, options).map((item) => item.url);
   }
 
+  function extractSidebarGroupsFromDocument(doc, baseUrl) {
+    if (!doc || typeof doc.querySelectorAll !== 'function') {
+      return [];
+    }
+    const urlToCategory = new Map();
+    const headerSelector = 'header,[role="banner"],.site-header,.top-nav';
+    const footerSelector = 'footer,[role="contentinfo"],#footer,.footer,.site-footer,[id*="footer" i],[class*="footer" i]';
+    const scopes = getNavigationScopeNodes(doc);
+
+    scopes.forEach((scope) => {
+      if (typeof scope.closest === 'function' && (scope.closest(headerSelector) || scope.closest(footerSelector))) {
+        return;
+      }
+
+      const groupSelectors = [
+        'section', 'details', '.group', '.category', '.nav-group',
+        '[class*="group" i]', '[class*="category" i]'
+      ];
+
+      let processedGroups = 0;
+      groupSelectors.forEach((selector) => {
+        scope.querySelectorAll(selector).forEach((groupNode) => {
+          if (!groupNode) {
+            return;
+          }
+          let groupTitle = '';
+          const titleCandidates = [
+            groupNode.querySelector('h2, h3, h4, .group-title, .category-title, summary, [class*="title" i]'),
+            groupNode.querySelector('[aria-label]')
+          ];
+          for (const candidate of titleCandidates) {
+            if (candidate) {
+              const text = (candidate.textContent || candidate.getAttribute('aria-label') || '').trim();
+              if (text) {
+                groupTitle = slugifySegment(text, '');
+                break;
+              }
+            }
+          }
+          if (!groupTitle) {
+            return;
+          }
+          groupNode.querySelectorAll('a[href]').forEach((a) => {
+            const raw = a.getAttribute('href');
+            if (!raw) {
+              return;
+            }
+            const absolute = resolveHrefForCrawl(raw, baseUrl);
+            if (!absolute) {
+              return;
+            }
+            const normalized = normalizeUrl(absolute) || absolute;
+            if (!urlToCategory.has(normalized)) {
+              urlToCategory.set(normalized, groupTitle);
+            }
+          });
+          processedGroups += 1;
+        });
+      });
+
+      if (processedGroups === 0) {
+        const headings = scope.querySelectorAll('h1, h2, h3, h4');
+        headings.forEach((heading) => {
+          const groupTitle = slugifySegment((heading.textContent || '').trim(), '');
+          if (!groupTitle) {
+            return;
+          }
+          let nextNode = heading.nextElementSibling;
+          while (nextNode) {
+            if (nextNode.matches && nextNode.matches('h1, h2, h3, h4')) {
+              break;
+            }
+            nextNode.querySelectorAll('a[href]').forEach((a) => {
+              const raw = a.getAttribute('href');
+              if (!raw) {
+                return;
+              }
+              const absolute = resolveHrefForCrawl(raw, baseUrl);
+              if (!absolute) {
+                return;
+              }
+              const normalized = normalizeUrl(absolute) || absolute;
+              if (!urlToCategory.has(normalized)) {
+                urlToCategory.set(normalized, groupTitle);
+              }
+            });
+            nextNode = nextNode.nextElementSibling;
+          }
+        });
+      }
+    });
+
+    return urlToCategory;
+  }
+
   function parseCategoryLinksFromDocument(doc, baseUrl, options) {
     const opts = options || {};
     const excludePatterns = Array.isArray(opts.excludePatterns) ? opts.excludePatterns : [];
@@ -3913,6 +4015,7 @@
     const crawlByStructure = options.crawlByStructure === true;
     const discovered = new Set();
     const titles = new Map();
+    const sidebarCategories = new Map();
 
     seedTitleEntries.forEach((item) => {
       if (!item || typeof item !== 'object') {
@@ -4029,7 +4132,7 @@
       return Array.from(discovered).sort().map((url) => ({
         url,
         title: getDisplayTitle(url, titles.get(url) || ''),
-        category: (sitemapMetadataByUrl.get(url) || {}).category || '',
+        category: sidebarCategories.get(url) || (sitemapMetadataByUrl.get(url) || {}).category || '',
         year: (sitemapMetadataByUrl.get(url) || {}).year || '',
         publishedAt: (sitemapMetadataByUrl.get(url) || {}).publishedAt || '',
         lastmod: (sitemapMetadataByUrl.get(url) || {}).lastmod || ''
@@ -4085,6 +4188,12 @@
         try {
           const pageDoc = parseHtmlDocument(html, { trustedPolicy: trustedHtmlPolicy });
           titles.set(current, extractDocTitle(pageDoc, current));
+          const extractedCategories = extractSidebarGroupsFromDocument(pageDoc, current);
+          extractedCategories.forEach((category, url) => {
+            if (!sidebarCategories.has(url)) {
+              sidebarCategories.set(url, category);
+            }
+          });
         } catch (_) {
           // keep fallback title
         }
@@ -4119,7 +4228,7 @@
     return Array.from(discovered).sort().map((url) => ({
       url,
       title: getDisplayTitle(url, titles.get(url) || ''),
-      category: (sitemapMetadataByUrl.get(url) || {}).category || '',
+      category: sidebarCategories.get(url) || (sitemapMetadataByUrl.get(url) || {}).category || '',
       year: (sitemapMetadataByUrl.get(url) || {}).year || '',
       publishedAt: (sitemapMetadataByUrl.get(url) || {}).publishedAt || '',
       lastmod: (sitemapMetadataByUrl.get(url) || {}).lastmod || ''
