@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Docs Markdown Crawler
 // @namespace    https://github.com/yourname/docs-md-crawler
-// @version      0.3.3
+// @version      0.3.4-debug
 // @description  Manually scan docs pages with enhanced Markdown conversion (Readability + custom rules)
 // @match        *://*/*
 // @run-at       document-idle
@@ -4208,6 +4208,9 @@
               sidebarCategories.set(url, category);
             }
           });
+          if (extractedCategories.size) {
+            addDiagnosticLog('SCAN', '从 ' + current + ' 提取到 ' + extractedCategories.size + ' 个分组链接');
+          }
         } catch (_) {
           // keep fallback title
         }
@@ -4239,6 +4242,7 @@
       });
     }
 
+    addDiagnosticLog('SCAN', '最终 sidebarCategories: ' + sidebarCategories.size + ' 条映射，discovered: ' + discovered.size);
     return Array.from(discovered).sort().map((url) => ({
       url,
       title: getDisplayTitle(url, titles.get(url) || ''),
