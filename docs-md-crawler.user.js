@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Docs Markdown Crawler
 // @namespace    https://github.com/yourname/docs-md-crawler
-// @version      0.3.5-debug
+// @version      0.3.6
 // @description  Manually scan docs pages with enhanced Markdown conversion (Readability + custom rules)
 // @match        *://*/*
 // @run-at       document-idle
@@ -2498,106 +2498,66 @@
   }
 
   function extractSidebarGroupsFromDocument(doc, baseUrl) {
-    if (!doc || typeof doc.querySelectorAll !== 'function') {
-      return [];
-    }
     const urlToCategory = new Map();
-    const headerSelector = 'header,[role="banner"],.site-header,.top-nav';
-    const footerSelector = 'footer,[role="contentinfo"],#footer,.footer,.site-footer,[id*="footer" i],[class*="footer" i]';
-    const scopes = getNavigationScopeNodes(doc);
+    if (!doc || typeof doc.querySelectorAll !== 'function') {
+      return urlToCategory;
+    }
 
-    scopes.forEach((scope) => {
-      if (typeof scope.closest === 'function' && (scope.closest(headerSelector) || scope.closest(footerSelector))) {
+    function titleFromHeaderNode(headerNode) {
+      if (!headerNode) {
+        return '';
+      }
+      const heading = headerNode.querySelector('h1, h2, h3, h4, .sidebar-title, [class*="title" i]');
+      const raw = heading ? heading.textContent : headerNode.textContent;
+      return String(raw || '').trim();
+    }
+
+    function assignLinks(containerNode, groupTitle) {
+      if (!containerNode || !groupTitle) {
         return;
       }
-
-      const groupSelectors = [
-        'section', 'details', '.group', '.category', '.nav-group',
-        '.sidebar-group', '[class*="sidebar-group"]',
-        '[class*="group" i]', '[class*="category" i]'
-      ];
-
-      let processedGroups = 0;
-      groupSelectors.forEach((selector) => {
-        scope.querySelectorAll(selector).forEach((groupNode) => {
-          if (!groupNode) {
-            return;
-          }
-          let groupTitle = '';
-          let headerNode = groupNode.previousElementSibling;
-          if (headerNode && (headerNode.classList.contains('sidebar-group-header') || headerNode.matches('[class*="group-header" i]'))) {
-            const h = headerNode.querySelector('h2, h3, h4, .sidebar-title, [class*="title" i]');
-            if (h) {
-              groupTitle = slugifySegment((h.textContent || '').trim(), '');
-            }
-          }
-          if (!groupTitle) {
-            const titleCandidates = [
-              groupNode.querySelector('h2, h3, h4, .group-title, .category-title, .sidebar-title, summary, [class*="title" i]'),
-              groupNode.querySelector('[aria-label]')
-            ];
-            for (const candidate of titleCandidates) {
-              if (candidate) {
-                const text = (candidate.textContent || candidate.getAttribute('aria-label') || '').trim();
-                if (text) {
-                  groupTitle = slugifySegment(text, '');
-                  break;
-                }
-              }
-            }
-          }
-          if (!groupTitle) {
-            return;
-          }
-          groupNode.querySelectorAll('a[href]').forEach((a) => {
-            const raw = a.getAttribute('href');
-            if (!raw) {
-              return;
-            }
-            const absolute = resolveHrefForCrawl(raw, baseUrl);
-            if (!absolute) {
-              return;
-            }
-            const normalized = normalizeUrl(absolute) || absolute;
-            if (!urlToCategory.has(normalized)) {
-              urlToCategory.set(normalized, groupTitle);
-            }
-          });
-          processedGroups += 1;
-        });
+      containerNode.querySelectorAll('a[href]').forEach((a) => {
+        const raw = a.getAttribute('href');
+        if (!raw) {
+          return;
+        }
+        const absolute = resolveHrefForCrawl(raw, baseUrl);
+        if (!absolute) {
+          return;
+        }
+        const normalized = normalizeUrl(absolute) || absolute;
+        if (!urlToCategory.has(normalized)) {
+          urlToCategory.set(normalized, groupTitle);
+        }
       });
+    }
 
-      if (processedGroups === 0) {
-        const headings = scope.querySelectorAll('h1, h2, h3, h4');
-        headings.forEach((heading) => {
-          const groupTitle = slugifySegment((heading.textContent || '').trim(), '');
-          if (!groupTitle) {
-            return;
-          }
-          let nextNode = heading.nextElementSibling;
-          while (nextNode) {
-            if (nextNode.matches && nextNode.matches('h1, h2, h3, h4')) {
-              break;
-            }
-            nextNode.querySelectorAll('a[href]').forEach((a) => {
-              const raw = a.getAttribute('href');
-              if (!raw) {
-                return;
-              }
-              const absolute = resolveHrefForCrawl(raw, baseUrl);
-              if (!absolute) {
-                return;
-              }
-              const normalized = normalizeUrl(absolute) || absolute;
-              if (!urlToCategory.has(normalized)) {
-                urlToCategory.set(normalized, groupTitle);
-              }
-            });
-            nextNode = nextNode.nextElementSibling;
-          }
-        });
+    // Pattern 1 (Mintlify): <div class="sidebar-group-header"><h3>Title</h3></div><ul class="sidebar-group">...</ul>
+    doc.querySelectorAll('.sidebar-group, ul[class*="sidebar-group"]').forEach((listNode) => {
+      if (listNode.tagName && listNode.tagName.toLowerCase() !== 'ul') {
+        return;
+      }
+      let headerNode = listNode.previousElementSibling;
+      if (!headerNode || !/group-header/i.test(headerNode.className || '')) {
+        const parent = listNode.parentElement;
+        headerNode = parent ? parent.querySelector('.sidebar-group-header, [class*="group-header" i]') : null;
+      }
+      const groupTitle = titleFromHeaderNode(headerNode);
+      if (groupTitle) {
+        assignLinks(listNode, groupTitle);
       }
     });
+
+    // Pattern 2: group container has a heading inside it, links also inside it
+    if (urlToCategory.size === 0) {
+      doc.querySelectorAll('section, details, .group, .category, .nav-group, [class*="group" i], [class*="category" i]').forEach((groupNode) => {
+        const heading = groupNode.querySelector('h1, h2, h3, h4, summary, .group-title, .category-title, [class*="title" i]');
+        const groupTitle = String(heading && heading.textContent || '').trim();
+        if (groupTitle) {
+          assignLinks(groupNode, groupTitle);
+        }
+      });
+    }
 
     return urlToCategory;
   }
@@ -4075,6 +4035,21 @@
 
     if (sitemapEntries.length) {
       addDiagnosticLog('SCAN', 'Sitemap 候选: ' + sitemapEntries.length);
+    }
+
+    // 从当前页面 DOM 直接提取侧边栏分组（sitemap 模式不抓 HTML，必须在这里做）
+    if (typeof document !== 'undefined') {
+      try {
+        const domCategories = extractSidebarGroupsFromDocument(document, startUrl);
+        domCategories.forEach((category, url) => {
+          if (!sidebarCategories.has(url)) {
+            sidebarCategories.set(url, category);
+          }
+        });
+        addDiagnosticLog('SCAN', '从当前页面 DOM 提取分组: ' + domCategories.size + ' 条');
+      } catch (err) {
+        addDiagnosticLog('SCAN', 'DOM 分组提取失败: ' + (err && err.message ? err.message : 'unknown'));
+      }
     }
 
     let docRootPrefixes = new Set();
