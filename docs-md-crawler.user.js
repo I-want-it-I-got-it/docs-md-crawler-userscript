@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Docs Markdown Crawler
 // @namespace    https://github.com/yourname/docs-md-crawler
-// @version      0.3.4-debug
+// @version      0.3.5-debug
 // @description  Manually scan docs pages with enhanced Markdown conversion (Readability + custom rules)
 // @match        *://*/*
 // @run-at       document-idle
@@ -3653,7 +3653,9 @@
 
   function clearDiagnosticLogs() {}
 
-  function addDiagnosticLog() {}
+  function addDiagnosticLog(tag, message) {
+    console.log('[' + tag + '] ' + message);
+  }
 
   function releaseDownloadObjectUrl() {
     if (!state.downloadObjectUrl) {
@@ -4243,6 +4245,11 @@
     }
 
     addDiagnosticLog('SCAN', '最终 sidebarCategories: ' + sidebarCategories.size + ' 条映射，discovered: ' + discovered.size);
+    const sampleEntries = Array.from(discovered).slice(0, 3).map((url) => ({
+      url: url,
+      category: sidebarCategories.get(url) || '(none)'
+    }));
+    addDiagnosticLog('SCAN', '前3条 URL 的 category: ' + JSON.stringify(sampleEntries));
     return Array.from(discovered).sort().map((url) => ({
       url,
       title: getDisplayTitle(url, titles.get(url) || ''),
