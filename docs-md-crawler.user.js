@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Docs Markdown Crawler
 // @namespace    https://github.com/yourname/docs-md-crawler
-// @version      0.3.6
+// @version      0.3.7
 // @description  Manually scan docs pages with enhanced Markdown conversion (Readability + custom rules)
 // @match        *://*/*
 // @run-at       document-idle
@@ -376,15 +376,11 @@
     const hybridSegments = categorySegments.length
       ? categorySegments
       : inferArticleCategorySegmentsFromUrl(url);
-    const year = normalizeYearHint(hints.year || hints.publishedAt || hints.lastmod || extractYearFromUrl(url));
-    if (!hybridSegments.length && !year) {
+    if (!hybridSegments.length) {
       return '';
     }
-    const dirs = ['articles'].concat(hybridSegments);
-    if (year) {
-      dirs.push(year);
-    }
-    return dirs.join('/');
+    const siteName = hints.siteName ? sanitizeSegment(hints.siteName, 'docs') : 'docs';
+    return [siteName].concat(hybridSegments).join('/');
   }
 
   function buildArticleMarkdownPath(url, title, pathHints, usedPaths) {
@@ -393,7 +389,7 @@
     if (!baseDir) {
       return '';
     }
-    const fileStem = slugifySegment(
+    const fileStem = sanitizeSegment(
       title || hints.title || getDisplayTitle(url, ''),
       'index'
     );
@@ -420,36 +416,19 @@
   }
 
   function buildMarkdownPath(url, title, rootPath, usedPaths, pathHints) {
-    const articlePath = buildArticleMarkdownPath(url, title, pathHints, usedPaths);
-    if (articlePath) {
-      return articlePath;
-    }
-
     const hints = pathHints && typeof pathHints === 'object' ? pathHints : {};
-    const categoryFolder = hints.category && typeof hints.category === 'string' ? slugifySegment(hints.category, '') : '';
+    const categoryRaw = hints.category && typeof hints.category === 'string' ? hints.category.trim() : '';
+    const siteName = hints.siteName ? sanitizeSegment(hints.siteName, 'docs') : 'docs';
+    const fileStem = sanitizeSegment(title || getDisplayTitle(url, ''), 'index');
 
-    const original = new URL(url);
-    const u = new URL(normalizeUrl(url) || url);
-    const root = normalizeRootPath(rootPath || '/');
-    const rootSegments = splitRootSegments(root);
-    const pathSegments = splitPathSegments(u.pathname);
-    const relativeSegments = toRelativeSegments(pathSegments, rootSegments);
-
-    const isDirectoryLike = original.pathname.endsWith('/');
-    const relativeDirs = isDirectoryLike ? relativeSegments.slice() : relativeSegments.slice(0, -1);
-    const leaf = isDirectoryLike
-      ? 'index'
-      : (relativeSegments.length ? relativeSegments[relativeSegments.length - 1] : 'index');
-    const safeLeaf = sanitizeSegment(leaf || 'index', 'index');
-    const safeTitle = sanitizeSegment(title || safeLeaf, safeLeaf);
-
-    const prefixDirs = rootSegments.slice();
-    if (categoryFolder) {
-      prefixDirs.push(categoryFolder);
+    const prefixDirs = [siteName];
+    if (categoryRaw) {
+      prefixDirs.push(sanitizeSegment(categoryRaw, 'uncategorized'));
     }
-    prefixDirs.push(...relativeDirs);
-    const baseDir = prefixDirs.length ? prefixDirs.join('/') + '/' : '';
-    return buildUniqueMarkdownPath(baseDir, safeTitle, usedPaths);
+    const baseDir = prefixDirs.join('/');
+    const path = buildUniqueMarkdownPath(baseDir, fileStem, usedPaths);
+    addDiagnosticLog('PATH', path + '  (category=' + (categoryRaw || 'none') + ')');
+    return path;
   }
 
   function decodeXmlEntities(value) {
@@ -567,12 +546,12 @@
     return sanitizeSegment(candidate, '');
   }
 
-  function buildZipFilename(siteHints, hostname) {
+  function getSiteName(siteHints, hostname) {
     const hints = Array.isArray(siteHints) ? siteHints : [siteHints];
     for (const hint of hints) {
       const normalized = normalizeSiteNameHint(hint);
       if (normalized) {
-        return normalized + '.zip';
+        return normalized;
       }
     }
 
@@ -586,11 +565,15 @@
         .trim();
       const fallbackName = sanitizeSegment(prettyLabel, '');
       if (fallbackName) {
-        return fallbackName + '.zip';
+        return fallbackName;
       }
     }
 
-    return 'docs-md-export.zip';
+    return 'docs-md-export';
+  }
+
+  function buildZipFilename(siteHints, hostname) {
+    return getSiteName(siteHints, hostname) + '.zip';
   }
 
   function relativePath(fromFile, toFile) {
@@ -2734,7 +2717,7 @@
   }
 
   function cleanNodeForMarkdown(root) {
-    root.querySelectorAll('script,style,noscript,iframe,nav,footer,header,aside').forEach((el) => el.remove());
+    root.querySelectorAll('script,style,noscript,iframe,nav,footer,header').forEach((el) => el.remove());
   }
 
   function getImageSrc(img) {
@@ -2826,27 +2809,48 @@
       }
     });
 
-    // 规则3: tabs 组件
+    // 规则3: Mintlify callout -> Notion <aside>
+    service.addRule('mintlifyCallout', {
+      filter: function(node) {
+        if (!node.classList) return false;
+        return node.getAttribute('data-callout-type') !== null ||
+               node.classList.contains('callout');
+      },
+      replacement: function(content, node) {
+        const bodyNode = node.querySelector('[data-component-part="callout-content"]') || node;
+        const body = service.turndown(bodyNode).trim();
+        if (!body) return '';
+        return '\n\n<aside>\n\n' + body + '\n\n</aside>\n\n';
+      }
+    });
+
+    // 规则4: tabs -> Notion 格式（Tab 名纯文本 + 正文，无粗体无分隔线）
     service.addRule('tabsComponent', {
       filter: function(node) {
         if (!node.classList) return false;
-        return (
-          node.classList.contains('tabs') || 
-          node.classList.contains('tabs-container') ||
-          (node.getAttribute && node.getAttribute('role') === 'tablist')
-        );
+        return node.classList.contains('tabs') ||
+               node.classList.contains('tabs-container') ||
+               (node.getAttribute && node.getAttribute('role') === 'tablist');
       },
       replacement: function(content, node) {
-        const tabs = Array.from(node.querySelectorAll('[role="tab"], [data-tab], .tab-content'));
-        if (!tabs.length) return content;
+        const tabLabels = Array.from(node.querySelectorAll('[role="tab"], [data-tab-name], .tab-label'))
+          .map(function(tab) {
+            return (tab.getAttribute('data-tab') ||
+                    tab.getAttribute('aria-label') ||
+                    tab.textContent || '').trim();
+          });
+        const panels = Array.from(node.querySelectorAll('[role="tabpanel"], .tab-content, [data-tab-panel]'));
+        if (!panels.length && !tabLabels.length) return content;
 
         let md = '\n\n';
-        tabs.forEach(function(tab, idx) {
-          const label = tab.getAttribute('data-tab') || 
-                       tab.getAttribute('aria-label') || 
-                       'Tab ' + (idx + 1);
-          const tabContent = tab.textContent.trim();
-          md += '**' + label + '**\n\n' + tabContent + '\n\n---\n\n';
+        panels.forEach(function(panel, idx) {
+          const label = tabLabels[idx] ||
+                        panel.getAttribute('data-tab') ||
+                        panel.getAttribute('aria-label') ||
+                        panel.getAttribute('data-title') ||
+                        'Tab ' + (idx + 1);
+          const panelBody = service.turndown(panel).trim();
+          md += label + '\n\n' + panelBody + '\n\n';
         });
         return md;
       }
@@ -4252,17 +4256,7 @@
       if (!raw) return;
       try {
         const absolute = new URL(raw, pageUrl);
-        const normalizedTarget = normalizeUrl(absolute.href);
-        const mappedFile = urlToFilePath.get(normalizedTarget);
-        if (mappedFile) {
-          let rel = relativePath(pageFile, mappedFile);
-          if (absolute.hash) {
-            rel += absolute.hash;
-          }
-          a.setAttribute('href', rel);
-        } else {
-          a.setAttribute('href', absolute.href);
-        }
+        a.setAttribute('href', absolute.href);
       } catch (_) {
         // keep original href
       }
@@ -4471,6 +4465,27 @@
       return;
     }
 
+
+    const siteMetaHints = [];
+    if (typeof document !== 'undefined') {
+      const metaSelectors = [
+        'meta[property="og:site_name"]',
+        'meta[name="application-name"]',
+        'meta[name="apple-mobile-web-app-title"]'
+      ];
+      for (const selector of metaSelectors) {
+        const metaEl = document.querySelector(selector);
+        const content = metaEl ? metaEl.getAttribute('content') : '';
+        if (content && String(content).trim()) {
+          siteMetaHints.push(content);
+        }
+      }
+      if (document.title && String(document.title).trim()) {
+        siteMetaHints.push(document.title);
+      }
+    }
+    const siteName = getSiteName(siteMetaHints, typeof location !== 'undefined' ? location.hostname : '');
+    addDiagnosticLog('EXPORT', '站点名: ' + siteName);
     const exportRootPath = '/';
     const imageMode = normalizeImageMode(
       state.elements.imageModeSelect
@@ -4613,15 +4628,14 @@
             url: normalizedUrl,
             doc,
             title,
-            pathHints: matched
-              ? {
-                category: matched.category || '',
-                year: matched.year || '',
-                publishedAt: matched.publishedAt || '',
-                lastmod: matched.lastmod || '',
-                title: matched.title || ''
-              }
-              : null
+            pathHints: {
+              category: (matched && matched.category) || '',
+              year: '',
+              publishedAt: '',
+              lastmod: '',
+              title: (matched && matched.title) || '',
+              siteName: siteName
+            }
           };
         } catch (err) {
           const matched = discoveredByUrl.get(normalizedUrl) || null;
@@ -4820,28 +4834,7 @@
       }
       const blob = zipPack.blob;
       updateExportStage('ZIP打包', 100, 100);
-      const siteHints = [];
-      if (typeof document !== 'undefined') {
-        const metaSelectors = [
-          'meta[property="og:site_name"]',
-          'meta[name="application-name"]',
-          'meta[name="apple-mobile-web-app-title"]'
-        ];
-        for (const selector of metaSelectors) {
-          const metaEl = document.querySelector(selector);
-          const content = metaEl ? metaEl.getAttribute('content') : '';
-          if (content && String(content).trim()) {
-            siteHints.push(content);
-          }
-        }
-        if (document.title && String(document.title).trim()) {
-          siteHints.push(document.title);
-        }
-      }
-      const filename = buildZipFilename(
-        siteHints,
-        typeof location !== 'undefined' ? location.hostname : ''
-      );
+      const filename = siteName + '.zip';
 
       const downloadUrl = prepareDownloadLink(blob);
       addDiagnosticLog('DOWNLOAD', '已准备下载链接: ' + filename);
