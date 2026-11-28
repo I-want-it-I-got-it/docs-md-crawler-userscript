@@ -1,0 +1,51 @@
+name: Sync to Greasy Fork
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - docs-md-crawler.user.js
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Check version change
+        id: version
+        run: |
+          NEW=$(grep -m1 '// @version' docs-md-crawler.user.js | sed 's/.*@version[[:space:]]*//')
+          OLD=$(git show HEAD~1:docs-md-crawler.user.js 2>/dev/null | grep -m1 '// @version' | sed 's/.*@version[[:space:]]*//' || echo "")
+          echo "new=$NEW" >> "$GITHUB_OUTPUT"
+          if [ "$NEW" != "$OLD" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "Version changed: $OLD → $NEW"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "Version unchanged ($NEW), skipping sync"
+          fi
+
+      - name: Notify Greasy Fork webhook
+        if: steps.version.outputs.changed == 'true'
+        env:
+          GF_WEBHOOK_URL: ${{ secrets.GREASYFORK_WEBHOOK_URL }}
+          GF_WEBHOOK_SECRET: ${{ secrets.GREASYFORK_WEBHOOK_SECRET }}
+        run: |
+          if [ -z "$GF_WEBHOOK_URL" ]; then
+            echo "::error::GREASYFORK_WEBHOOK_URL secret not set"
+            exit 1
+          fi
+          PAYLOAD=$(jq -nc \
+            --arg ref "$GITHUB_REF" \
+            --arg sha "$GITHUB_SHA" \
+            --arg repo "$GITHUB_REPOSITORY" \
+            '{ref:$ref, after:$sha, repository:{full_name:$repo}}')
+          SIG=$(printf '%s' "$PAYLOAD" | openssl dgst -sha256 -hmac "$GF_WEBHOOK_SECRET" | sed 's/^.* //')
+          curl -f -X POST "$GF_WEBHOOK_URL" \
+            -H "Content-Type: application/json" \
+            -H "X-Hub-Signature-256: sha256=$SIG" \
+            -d "$PAYLOAD"
+          echo "Greasy Fork webhook notified"
