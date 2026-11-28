@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Docs Markdown Crawler
 // @namespace    https://github.com/yourname/docs-md-crawler
-// @version      0.3.2
+// @version      0.3.3
 // @description  Manually scan docs pages with enhanced Markdown conversion (Readability + custom rules)
 // @match        *://*/*
 // @run-at       document-idle
@@ -2513,6 +2513,7 @@
 
       const groupSelectors = [
         'section', 'details', '.group', '.category', '.nav-group',
+        '.sidebar-group', '[class*="sidebar-group"]',
         '[class*="group" i]', '[class*="category" i]'
       ];
 
@@ -2523,16 +2524,25 @@
             return;
           }
           let groupTitle = '';
-          const titleCandidates = [
-            groupNode.querySelector('h2, h3, h4, .group-title, .category-title, summary, [class*="title" i]'),
-            groupNode.querySelector('[aria-label]')
-          ];
-          for (const candidate of titleCandidates) {
-            if (candidate) {
-              const text = (candidate.textContent || candidate.getAttribute('aria-label') || '').trim();
-              if (text) {
-                groupTitle = slugifySegment(text, '');
-                break;
+          let headerNode = groupNode.previousElementSibling;
+          if (headerNode && (headerNode.classList.contains('sidebar-group-header') || headerNode.matches('[class*="group-header" i]'))) {
+            const h = headerNode.querySelector('h2, h3, h4, .sidebar-title, [class*="title" i]');
+            if (h) {
+              groupTitle = slugifySegment((h.textContent || '').trim(), '');
+            }
+          }
+          if (!groupTitle) {
+            const titleCandidates = [
+              groupNode.querySelector('h2, h3, h4, .group-title, .category-title, .sidebar-title, summary, [class*="title" i]'),
+              groupNode.querySelector('[aria-label]')
+            ];
+            for (const candidate of titleCandidates) {
+              if (candidate) {
+                const text = (candidate.textContent || candidate.getAttribute('aria-label') || '').trim();
+                if (text) {
+                  groupTitle = slugifySegment(text, '');
+                  break;
+                }
               }
             }
           }
