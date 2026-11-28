@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Docs Markdown Crawler
 // @namespace    https://github.com/yourname/docs-md-crawler
-// @version      0.3.1
+// @version      0.3.2
 // @description  Manually scan docs pages with enhanced Markdown conversion (Readability + custom rules)
 // @match        *://*/*
 // @run-at       document-idle
@@ -640,8 +640,12 @@
 
     const sortedPages = (pages || []).slice().sort((a, b) => a.url.localeCompare(b.url));
     for (const page of sortedPages) {
-      const relSegments = getRelativePathSegments(page.url, startUrl);
       let cursor = root;
+      const category = String(page.category || '').trim();
+      if (category) {
+        cursor = ensureGroup(cursor, category);
+      }
+      const relSegments = getRelativePathSegments(page.url, startUrl);
       for (let i = 0; i < relSegments.length - 1; i += 1) {
         cursor = ensureGroup(cursor, relSegments[i]);
       }
@@ -649,7 +653,7 @@
         type: 'page',
         url: page.url,
         title: getDisplayTitle(page.url, page.title || ''),
-        depth: Math.max(0, relSegments.length - 1)
+        depth: category ? Math.max(1, relSegments.length) : Math.max(0, relSegments.length - 1)
       });
     }
 
